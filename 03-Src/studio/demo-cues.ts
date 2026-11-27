@@ -1,5 +1,35 @@
 export type DemoCue={id:string;title:string;text:string};
 export type CueDocument={revision:string;path:string;entries:DemoCue[];stale?:boolean;warning?:string};
+const noteClosers:Readonly<Record<string,string>>={'(':')','（':'）','【':'】'};
+
+/** Strip matched presenter notes from display text before parsing Markdown. */
+export function stripCueNotes(text:string):string{
+ const openNotes:{closing:string;start:number}[]=[];
+ const noteEnds=new Map<number,number>();
+ for(let index=0;index<text.length;index++){
+  const char=text[index];
+  if(char==='\\'){index++;continue;}
+  const closing=noteClosers[char];
+  const current=openNotes.at(-1);
+  if(closing)openNotes.push({closing,start:index});
+  else if(current?.closing===char){
+   openNotes.pop();
+   noteEnds.set(current.start,index+1);
+  }
+ }
+ if(!noteEnds.size)return text;
+ const parts:string[]=[];
+ let start=0;
+ for(let index=0;index<text.length;){
+  const end=noteEnds.get(index);
+  if(end===undefined){index++;continue;}
+  parts.push(text.slice(start,index));
+  start=index=end;
+ }
+ parts.push(text.slice(start));
+ return parts.join('').trim();
+}
+
 export function resolveDemoCue(entries:DemoCue[],requested:string,previous?:string){
  return entries.find(entry=>entry.id===requested)||entries.find(entry=>entry.id===previous)||entries[0];
 }

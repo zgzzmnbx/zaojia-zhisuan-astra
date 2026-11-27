@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 import pytest
@@ -9,6 +10,7 @@ import demo_cues
 @pytest.fixture
 def client(tmp_path,monkeypatch):
     monkeypatch.setattr(demo_cues,'DOCUMENT',tmp_path/'config'/'astra-demo-cues.md')
+    monkeypatch.setattr(demo_cues,'PREFERRED_DIR',tmp_path/'03-【提词器】')
     app=FastAPI();app.include_router(demo_cues.router)
     return TestClient(app)
 
@@ -104,3 +106,74 @@ def test_missing_manuscript_preserves_most_recent_saved_version(client):
     assert fallback['entries']==saved['entries']
     assert fallback['revision']==saved['revision']
     assert not demo_cues.DOCUMENT.exists()
+
+
+def test_reads_the_latest_markdown_and_edits_that_file(client):
+    folder = demo_cues.PREFERRED_DIR
+    folder.mkdir()
+    older = folder / '旧稿.md'
+    newest = folder / '正式稿.MD'
+    older.write_text('## intro · 开场\n旧稿。\n', 'utf-8')
+    original = '## intro · 开场\n**重点**（现场提示）\n'
+    newest.write_text(original, 'utf-8')
+    os.utime(older, (1_700_000_000, 1_700_000_000))
+    os.utime(newest, (1_700_000_001, 1_700_000_001))
+    (folder / '备忘.txt').write_text('无关文件', 'utf-8')
+    (folder / '子目录.md').mkdir()
+    backup = demo_cues.DOCUMENT
+    backup.parent.mkdir()
+    backup.write_text('## intro · 开场\n备用稿。\n', 'utf-8')
+
+    data = client.get('/api/astra/demo-cues').json()
+    assert data['path'] == str(newest)
+    assert data['entries'][0]['text'] == '**重点**（现场提示）'
+    assert newest.read_text('utf-8') == original
+    reply = client.put('/api/astra/demo-cues', json={
+        'revision':data['revision'], 'id':'intro', 'text':'编辑后的正文。',
+    })
+    assert reply.status_code == 200
+    assert reply.json()['path'] == str(newest)
+    assert '编辑后的正文。' in newest.read_text('utf-8')
+    assert '旧稿。' in older.read_text('utf-8')
+    assert '备用稿。' in backup.read_text('utf-8')
+
+
+def test_switching_files_with_identical_contents_rejects_an_old_editor_revision(client):
+    folder = demo_cues.PREFERRED_DIR
+    folder.mkdir()
+    first, second = folder / '一.md', folder / '二.md'
+    content = '## intro · 开场\n相同内容。\n'
+    first.write_text(content, 'utf-8')
+    data = client.get('/api/astra/demo-cues').json()
+    second.write_text(content, 'utf-8')
+    os.utime(first, (1_700_000_000, 1_700_000_000))
+    os.utime(second, (1_700_000_001, 1_700_000_001))
+    reply = client.put('/api/astra/demo-cues', json={
+        'revision':data['revision'], 'id':'intro', 'text':'陈旧窗口。',
+    })
+    assert reply.status_code == 409
+    assert first.read_text('utf-8') == second.read_text('utf-8') == content
+
+
+def test_unreadable_preferred_manuscript_uses_fallback_and_recovers(client):
+    folder = demo_cues.PREFERRED_DIR
+    folder.mkdir()
+    primary = folder / '演讲稿.md'
+    primary.write_text('invalid', 'utf-8')
+    backup = demo_cues.DOCUMENT
+    backup.parent.mkdir()
+    backup.write_text('## intro · 开场\n备用稿。\n', 'utf-8')
+    fallback = client.get('/api/astra/demo-cues').json()
+    assert fallback['stale'] and fallback['entries'][0]['text'] == '备用稿。'
+    assert not demo_cues.last_valid_path().exists()
+
+    primary.write_text('## intro · 开场\n目录里的稿。\n', 'utf-8')
+    good = client.get('/api/astra/demo-cues').json()
+    assert good['path'] == str(primary) and not good.get('stale')
+    primary.write_text('invalid', 'utf-8')
+    cached = client.get('/api/astra/demo-cues').json()
+    assert cached['stale'] and cached['entries'] == good['entries']
+    assert primary.read_text('utf-8') == 'invalid'
+    assert client.put('/api/astra/demo-cues', json={
+        'revision':cached['revision'], 'id':'intro', 'text':'不得覆盖。',
+    }).status_code == 503

@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+from stat import S_ISREG
 import tempfile
 from pathlib import Path
 from threading import RLock
@@ -10,6 +11,8 @@ from fastapi import APIRouter, Body, HTTPException
 
 router = APIRouter(prefix='/api/astra/demo-cues')
 ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = ROOT.parents[1] if ROOT.name == 'astra-service' and ROOT.parent.name == 'runtime' else ROOT
+PREFERRED_DIR = PROJECT_ROOT / '06-汇报-演示-录屏-截图' / '03-【提词器】'
 DOCUMENT = ROOT / 'config' / 'astra-demo-cues.md'
 TEMPLATE = ROOT / '03-Src' / 'reference-assets' / 'demo-cues.md'
 HEADING = re.compile(r'^(?:\ufeff)?##[ \t]+([^\r\n]+)(?:\r?\n|$)', re.M)
@@ -55,22 +58,52 @@ def read_raw(path):
         return stream.read()
 
 
-def document_data(raw):
-    return {'revision': hashlib.sha256(raw.encode('utf-8')).hexdigest(),
-            'path': str(DOCUMENT), 'entries': parse(raw)}
+def document_data(raw, target):
+    revision = hashlib.sha256()
+    if target != DOCUMENT:
+        # An editor opened on one file must not save into another with identical text.
+        revision.update(f'{target}\0'.encode('utf-8'))
+    revision.update(raw.encode('utf-8'))
+    return {'revision': revision.hexdigest(), 'path': str(target), 'entries': parse(raw)}
+
+
+def active_document():
+    try:
+        paths = list(PREFERRED_DIR.iterdir())
+    except FileNotFoundError:
+        return DOCUMENT
+    candidates = []
+    for path in paths:
+        if path.suffix.casefold() != '.md':
+            continue
+        try:
+            metadata = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if S_ISREG(metadata.st_mode):
+            candidates.append((metadata.st_mtime_ns, path.name, path))
+    return max(candidates)[2] if candidates else DOCUMENT
 
 
 def last_valid_path():
     return DOCUMENT.with_suffix('.last-valid.md')
 
 
-def snapshot():
+def snapshot(target):
+    source = target
+    if target == DOCUMENT and not target.exists() and not last_valid_path().exists():
+        source = TEMPLATE
+    raw = read_raw(source)
+    return raw, document_data(raw, target), source == target
+
+
+def fallback_document(target):
     try:
-        source = DOCUMENT if DOCUMENT.exists() or last_valid_path().exists() else TEMPLATE
-        raw = read_raw(source)
-        return raw, document_data(raw), source == DOCUMENT
-    except (OSError, UnicodeError, ValueError) as error:
-        raise HTTPException(503, f'提词读取失败：{error}') from None
+        return document_data(read_raw(last_valid_path()), target or DOCUMENT)
+    except (OSError, ValueError):
+        if target == DOCUMENT:
+            raise
+    return document_data(read_raw(DOCUMENT), DOCUMENT)
 
 
 def write_raw(path, content):
@@ -106,14 +139,17 @@ def read():
     # Shared last-good copy works for a fresh browser and across host restarts.
     # It is separate from the editable manuscript and is never used for PUT.
     with _lock:
+        target = None
         try:
-            raw, data, from_document = snapshot()
-        except HTTPException as error:
+            target = active_document()
+            raw, data, from_document = snapshot(target)
+        except (OSError, ValueError) as error:
+            message = f'提词读取失败：{error}'
             try:
-                data = document_data(read_raw(last_valid_path()))
-            except (OSError, UnicodeError, ValueError):
-                raise error from None
-            return {**data, 'stale': True, 'warning': f'{error.detail}；暂时显示上次可用提词'}
+                data = fallback_document(target)
+            except (OSError, ValueError):
+                raise HTTPException(503, message) from None
+            return {**data, 'stale': True, 'warning': f'{message}；暂时显示可用备用提词'}
         if from_document:
             remember_valid(raw)
         return data
@@ -122,7 +158,11 @@ def read():
 @router.put('')
 def save(payload: dict = Body(...)):
     with _lock:
-        raw, current, _ = snapshot()
+        try:
+            target = active_document()
+            raw, current, _ = snapshot(target)
+        except (OSError, ValueError) as error:
+            raise HTTPException(503, f'提词读取失败：{error}') from None
         if payload.get('revision') != current['revision']:
             raise HTTPException(409, '提词文档已更新，请重新读取后保存')
         text = payload.get('text')
@@ -138,11 +178,11 @@ def save(payload: dict = Body(...)):
         newline = '\r\n' if heading[0].endswith('\r\n') else '\n'
         updated = raw[:heading.end()] + newline + text.strip().replace('\r\n', '\n').replace('\n', newline) + newline * 2 + raw[end:]
         try:
-            data = document_data(updated)
+            data = document_data(updated, target)
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
         try:
-            write_raw(DOCUMENT, updated.encode('utf-8'))
+            write_raw(target, updated.encode('utf-8'))
         except OSError:
             raise HTTPException(503, '提词未保存，请检查文档权限') from None
         remember_valid(updated)
