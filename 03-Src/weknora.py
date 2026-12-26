@@ -16,6 +16,7 @@ import re
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -207,7 +208,7 @@ def _normalize_references(refs: list[dict[str, Any]], allowed: dict[str, dict[st
 
 def _save_citation(item: dict[str, Any]) -> None:
     CITATION_DB.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(CITATION_DB) as db:
+    with closing(sqlite3.connect(CITATION_DB)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS citations (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, payload TEXT NOT NULL)")
         db.execute(
             "INSERT INTO citations VALUES (?, ?, ?)",
@@ -219,7 +220,7 @@ def _save_citation(item: dict[str, Any]) -> None:
 def _load_citation(citation_id: str) -> dict[str, Any] | None:
     if not CITATION_DB.exists():
         return None
-    with sqlite3.connect(CITATION_DB) as db:
+    with closing(sqlite3.connect(CITATION_DB)) as db:
         row = db.execute(
             "SELECT payload FROM citations WHERE id = ? AND created_at >= ?",
             (citation_id, int(time.time()) - 30 * 86400),

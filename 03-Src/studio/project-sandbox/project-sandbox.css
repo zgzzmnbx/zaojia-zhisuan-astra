@@ -274,9 +274,16 @@
 .sandbox-parameter-actions{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;padding:12px;border-bottom:1px solid var(--line);background:var(--paper)}.sandbox-parameter-actions>span{font-size:var(--dws-font-size-12);color:var(--muted);line-height:1.5}.sandbox-parameter-actions .btn{flex-shrink:0}
 .sandbox-parameter-buttons{display:flex;align-items:center;gap:8px;flex-shrink:0}
 
-/* Global retained conversation collapse. */
+/* A single header control folds the retained conversation in every workbench. */
 .studio #shell.live-shell .four-surface.conversation-collapsed>.content-artifact{grid-column:1;grid-row:1}
 .studio #shell.live-shell .four-surface.sandbox-classic.conversation-collapsed>.sandbox-surface{left:18px;right:18px;width:auto}
+
+.sandbox-orbit-motion{display:grid;gap:12px;margin:8px 0 0;padding:12px 0 0;border:0;border-top:1px solid var(--color-base-300)}
+.sandbox-orbit-motion legend{font-size:12px;font-weight:600;padding:0 0 8px}
+.sandbox-orbit-motion:disabled{opacity:.55}
+
+.sandbox-orbit-motion>label{display:grid;grid-template-columns:1fr auto;gap:10px;padding:0;font-size:13px;color:var(--ink)}
+.sandbox-orbit-motion>small{font-size:12px;color:var(--muted)}
 
 /* Title background only: text, status cards and progress remain independent. */
 .project-sandbox .sandbox-marker>.sandbox-marker-title{background:color-mix(in srgb,var(--paper) var(--sandbox-label-opacity,62%),transparent)}

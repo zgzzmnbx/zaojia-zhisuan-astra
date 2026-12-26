@@ -12,7 +12,7 @@ from fastapi import APIRouter, Body, HTTPException
 router = APIRouter(prefix='/api/astra/demo-cues')
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = ROOT.parents[1] if ROOT.name == 'astra-service' and ROOT.parent.name == 'runtime' else ROOT
-PREFERRED_DIR = PROJECT_ROOT / '06-汇报-演示-录屏-截图' / '03-【提词器】'
+PREFERRED_DIR = PROJECT_ROOT / '06-汇报-演示-录屏-截图' / '03-【提词器】' / '【当前提词器】'
 DOCUMENT = ROOT / 'config' / 'astra-demo-cues.md'
 TEMPLATE = ROOT / '03-Src' / 'reference-assets' / 'demo-cues.md'
 HEADING = re.compile(r'^(?:\ufeff)?##[ \t]+([^\r\n]+)(?:\r?\n|$)', re.M)

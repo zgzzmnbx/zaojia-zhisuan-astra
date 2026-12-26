@@ -1,3 +1,4 @@
+import {normalizeOrbitMotion,type OrbitMotion} from './orbit-motion.ts';
 import {normalizeWaterSettings,type WaterSettings} from './water-settings.ts';
 import {normalizeUplightSettings,type UplightSettings} from './uplight-settings.ts';
 import {sandboxParameterDefaults} from './defaults.ts';
@@ -10,7 +11,7 @@ export type NightSettings={style:'studio'|'classic';shell:number;core:number;hal
 
 export const bakedSettingsKey='astra.sandbox.baked-effects.v1';
 export type ConveyorSettings={visible:boolean;continuous:boolean;style:'pale-blue'|'building-white'|'building-blue-edge';nightBrightness:number;weather:'clear'|'rain'|'snow';weatherStrength:number};
-export type BakedSettings={preset:'adjusted'|'original';waterSettings:WaterSettings;uplightSettings:UplightSettings;bloom:boolean;focusBeam:boolean;shadows:boolean;flow:boolean;conveyor:ConveyorSettings;groupLogo:'hidden'|'original'|'white';logoGlow:{enabled:boolean;brightness:number;color:string};nightSettings:NightSettings;groundTone:string;backgroundColor:string|null;backgroundBrightness:number;modelBrightness:number;paintStrength:number;elevation:number;distance:number;zoom:number};
+export type BakedSettings={orbitMotion:OrbitMotion;preset:'adjusted'|'original';waterSettings:WaterSettings;uplightSettings:UplightSettings;bloom:boolean;focusBeam:boolean;shadows:boolean;flow:boolean;conveyor:ConveyorSettings;groupLogo:'hidden'|'original'|'white';logoGlow:{enabled:boolean;brightness:number;color:string};nightSettings:NightSettings;groundTone:string;backgroundColor:string|null;backgroundBrightness:number;modelBrightness:number;paintStrength:number;elevation:number;distance:number;zoom:number};
 export function normalizeBakedSettings(raw:unknown,fallback?:BakedSettings):BakedSettings{
  const v=(raw&&typeof raw==='object'?raw:{}) as Partial<BakedSettings>;
  const base:BakedSettings=fallback??sandboxParameterDefaults.baked;
@@ -20,7 +21,7 @@ export function normalizeBakedSettings(raw:unknown,fallback?:BakedSettings):Bake
  Object.assign(nightSettings,{style:n?.style==='classic'?'classic':n?.style==='studio'?'studio':nightBase.style??'studio',shell:nightGain('shell',25),core:nightGain('core'),halo:nightGain('halo'),context:nightGain('context'),flowBrightness:nightGain('flowBrightness'),flowSoftness:nightGain('flowSoftness')});
  const number=(key:'backgroundBrightness'|'modelBrightness'|'paintStrength',min:number,max:number)=>typeof v[key]==='number'&&Number.isFinite(v[key])?Math.max(min,Math.min(max,v[key]!)):base[key];
  const conveyor=v.conveyor,conveyorBase=base.conveyor;
- return {...base,nightSettings,preset:v.preset==='original'?'original':v.preset==='adjusted'?'adjusted':base.preset,...normalizeSandboxView({...base,...v}),waterSettings:normalizeWaterSettings({...base.waterSettings,...v.waterSettings}),uplightSettings:normalizeUplightSettings({day:{...base.uplightSettings.day,...v.uplightSettings?.day},night:{...base.uplightSettings.night,...v.uplightSettings?.night}}),
+ return {...base,orbitMotion:normalizeOrbitMotion(v.orbitMotion??base.orbitMotion),nightSettings,preset:v.preset==='original'?'original':v.preset==='adjusted'?'adjusted':base.preset,...normalizeSandboxView({...base,...v}),waterSettings:normalizeWaterSettings({...base.waterSettings,...v.waterSettings}),uplightSettings:normalizeUplightSettings({day:{...base.uplightSettings.day,...v.uplightSettings?.day},night:{...base.uplightSettings.night,...v.uplightSettings?.night}}),
   conveyor:{visible:typeof conveyor?.visible==='boolean'?conveyor.visible:conveyorBase.visible,continuous:typeof conveyor?.continuous==='boolean'?conveyor.continuous:conveyorBase.continuous,style:conveyor?.style==='pale-blue'||conveyor?.style==='building-white'||conveyor?.style==='building-blue-edge'?conveyor.style:conveyorBase.style,nightBrightness:typeof conveyor?.nightBrightness==='number'&&Number.isFinite(conveyor.nightBrightness)?Math.max(0,Math.min(200,conveyor.nightBrightness)):conveyorBase.nightBrightness,weather:conveyor?.weather==='rain'||conveyor?.weather==='snow'?conveyor.weather:'clear',weatherStrength:typeof conveyor?.weatherStrength==='number'&&Number.isFinite(conveyor.weatherStrength)?Math.max(0,Math.min(2,conveyor.weatherStrength)):conveyorBase.weatherStrength},
   ...Object.fromEntries((['bloom','focusBeam','shadows','flow'] as const).map(k=>[k,typeof v[k]==='boolean'?v[k]:base[k]])),
   groupLogo:v.groupLogo===undefined?base.groupLogo:readGroupLogo(v.groupLogo),groundTone:v.groundTone===undefined?base.groundTone:sandboxGroundTone(v.groundTone).id,

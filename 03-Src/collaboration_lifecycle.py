@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import asyncio
+from contextlib import closing
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,7 +12,7 @@ def unfinished_queue(db_path: Path, profiles: list[str], active_states=()) -> di
     if not profiles or not db_path.exists():
         return {}
     counts = {}
-    with sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         placeholders = ','.join('?' for _ in profiles)
         for table, column, states in [

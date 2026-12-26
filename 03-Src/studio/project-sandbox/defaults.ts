@@ -16,6 +16,7 @@ export function saveSandboxSwitch(key:string,value:boolean){try{localStorage.set
 export const sandboxParameterDefaults={
  "baked": {
   "preset": "adjusted",
+  "orbitMotion": {"speed":100,"acceleration":100},
   "waterSettings": {
    "enabled": true,
    "motion": true,

@@ -5,6 +5,7 @@ the frozen engine's synchronous work on the HTTP loop.
 """
 from __future__ import annotations
 import asyncio
+from contextlib import closing
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import functools
@@ -70,7 +71,7 @@ def review_delivery_event(event, job_id, database, requested_at=None):
         return None
     collaboration = identifier[:-5]
     try:
-        with sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=2) as db:
+        with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
             db.row_factory = sqlite3.Row
             task = db.execute("""SELECT submission_hash,review_round,platform_profile_id,submission_received_at
                 FROM tasks WHERE task_id=? AND source_task_id=? AND task_kind='external_dispatch'
@@ -97,6 +98,10 @@ class Notifications:
         self.database, self.feed, self.clock = Path(database), feed, clock
         self.client_factory = client_factory or self._client
         self.lock = threading.RLock()
+        # Business lifecycle and UI snapshots must never wait for notification I/O.
+        self.activity_lock = threading.Lock()
+        self.speech_lock = threading.Lock()
+        self.pending_cancellations = queue.SimpleQueue()
         self.inbox = queue.Queue(maxsize=128)
         self.active = set()
         self.cancelled_requests = set()
@@ -115,6 +120,7 @@ class Notifications:
         self.platform = {'state': 'checking', 'message': '正在连接 Gork', 'checked_at': 0}
         self.speech_mirror = SpeechMirror(clock)
         self.current_sound_target = None
+        self.probe_failures = 0
 
     def _client(self, settings):
         config.token(settings)  # Validate independent source; never return secret to UI.
@@ -192,9 +198,11 @@ class Notifications:
                     or not isinstance(health.get('robot'), dict)):
                 raise HTTPException(409, 'Gork 控制台身份校验失败，请检查本机 8766 服务')
             client = self.client_factory(self.settings)
-            state = self.validate_remote(client, self.settings)
+            state = self.validate_remote(client, self.settings, allow_inactive=True)
             self.client = client  # Reload the already authorized token after console restart/rotation.
-            result.update(state='connected', message='Gork 已连接',
+            inactive = state.get('paused') or not state.get('enabled')
+            result.update(state='paused' if inactive else 'connected',
+                          message=('造价通知已暂停，可在 Gork 控制台恢复' if state.get('paused') else 'Astra 通知来源未启用') if inactive else 'Gork 已连接',
                           robot_connected=health['robot'].get('connected') is True,
                           notifications_enabled=self.settings.enabled, instance=health['instance'])
             if previous != 'connected':
@@ -210,33 +218,40 @@ class Notifications:
             result['message'] = 'Gork 授权或接口异常：' + error_code(exc)
         except Exception:
             pass
+        if result['state'] in {'connected', 'paused'}:
+            self.probe_failures = 0
+        else:
+            self.probe_failures += 1
+            if result['message'] == 'Gork 连接检测超时，10秒后自动重试' and self.probe_failures < 2:
+                result.update(state='checking', message='Gork 响应较慢，正在重新确认连接')
+        result['checked_at'] = self.clock()
         if result['state'] != 'connected':
             self.client = None
         self.platform = result
 
     def platform_status(self):
-        with self.lock:
-            result = dict(self.platform)
-            result['worker_running'] = self.worker is not None and self.worker.is_alive()
-            if not result['worker_running']:
-                result.update(state='error', message='通知连接线程未运行')
-            elif result['checked_at'] and self.clock() - result['checked_at'] > 20:
-                result.update(state='error', message='Gork 连接检测超时，正在自动恢复')
-            return result
+        # reconnect publishes a complete replacement dictionary, never an in-place edit.
+        result = dict(self.platform)
+        result['notifications_enabled'] = self.settings.enabled
+        result['worker_running'] = self.worker is not None and self.worker.is_alive()
+        if not result['worker_running']:
+            result.update(state='error', message='通知连接线程未运行')
+        elif result['checked_at'] and self.clock() - result['checked_at'] > 40:
+            result.update(state='error', message='Gork 连接检测持续超时，正在自动恢复')
+        elif result['checked_at'] and self.clock() - result['checked_at'] > 20:
+            result.update(state='checking', message='Gork 状态待更新，正在重新确认连接')
+        return result
 
     def begin(self, identifier):
-        with self.lock:
+        with self.activity_lock:
             self.active.add(identifier)
 
     def end(self, identifier, cancelled=False):
-        with self.lock:
+        with self.activity_lock:
             self.active.discard(identifier)
             if cancelled:
                 self.cancelled_requests.add(identifier)
-                rows = self.db().execute("SELECT payload FROM events WHERE request_round=?", (identifier,)).fetchall()
-                for row in rows:
-                    payload = json.loads(row['payload'])
-                    self.cancel(payload['task_id'], payload['attempt'])
+                self.pending_cancellations.put(identifier)
 
     def observe(self, event, job_id, round_id=''):
         # Business publisher never waits on network / SQLite / configuration locks.
@@ -249,9 +264,11 @@ class Notifications:
         except queue.Full:
             self.cached_status = {'state': 'error', 'message': '阶段通知缓冲已满，专业处理继续'}
 
-    def validate_remote(self, client, settings):
+    def validate_remote(self, client, settings, *, allow_inactive=False):
         caps, state = client.capabilities(), client.status()
         validate_contract(caps, state)
+        if allow_inactive and (not state.get('enabled') or state.get('paused')):
+            return state
         if not state.get('enabled'):
             raise HTTPException(409, '请先在 Gork 控制台启用 Astra 程序权限')
         if state.get('paused'):
@@ -483,6 +500,12 @@ class Notifications:
 
     def step(self):
         with self.lock:
+            while not self.pending_cancellations.empty():
+                identifier = self.pending_cancellations.get_nowait()
+                rows = self.db().execute("SELECT payload FROM events WHERE request_round=?", (identifier,)).fetchall()
+                for row in rows:
+                    payload = json.loads(row['payload'])
+                    self.cancel(payload['task_id'], payload['attempt'])
             self.reconnect()
             now = self.clock()
             if self.platform['state'] != 'connected':
@@ -521,8 +544,15 @@ class Notifications:
                     break
             db = self.db()
             rows = db.execute("SELECT * FROM events WHERE status IN ('pending','queued','dispatching','active','partial') AND next_try<=? AND (debug=1 OR manual=1 OR ?=1) ORDER BY next_try,rowid LIMIT 8", (now, int(self.settings.enabled))).fetchall()
+            batch_started = time.monotonic()
             for row in rows:
+                if time.monotonic() - batch_started > 2:
+                    break  # Yield between slow requests so health probes are not starved.
+                now = self.clock()
                 payload = json.loads(row['payload'])
+                if row['request_round'] in self.cancelled_requests:
+                    self.cancel(payload['task_id'], payload['attempt'])
+                    continue
                 if row['status'] == 'pending' and now >= row['deadline']:
                     db.execute("UPDATE events SET status='expired' WHERE id=?", (row['id'],))
                     continue
@@ -530,6 +560,9 @@ class Notifications:
                     continue
                 try:
                     receipt = self.client.send(payload) if row['status'] == 'pending' else self.client.receipt(row['id'])
+                    if row['request_round'] in self.cancelled_requests:
+                        self.cancel(payload['task_id'], payload['attempt'])
+                        continue
                     status = receipt.get('status', 'queued')
                     if status not in LIVE | {'completed', 'failed', 'cancelled', 'superseded', 'expired', 'interrupted'}:
                         status = 'failed'
@@ -547,7 +580,8 @@ class Notifications:
                     db.execute('UPDATE events SET status=?,receipt=?,next_try=?,error=? WHERE id=?',
                                (status, json.dumps(safe_receipt), now + 2, code, row['id']))
                     if not json.loads(row['receipt']):
-                        self.speech_mirror.accepted(payload, safe_receipt, self.current_sound_target)
+                        with self.speech_lock:
+                            self.speech_mirror.accepted(payload, safe_receipt, self.current_sound_target)
                     self.cached_status = {'state': 'ready', 'message': '通知接口可用，回执按输出端记录'}
                 except Exception as exc:
                     code = error_code(exc)
@@ -571,7 +605,7 @@ class Notifications:
         return await asyncio.to_thread(self._status, settings)
 
     def speech_snapshot(self, stream='', after=0):
-        with self.lock:
+        with self.speech_lock:
             return self.speech_mirror.snapshot(stream, after)
 
     def _status(self, settings):

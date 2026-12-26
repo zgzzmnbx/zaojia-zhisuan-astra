@@ -5,7 +5,7 @@ import {gorkPlatformPresentation,type GorkPlatform} from './gork-platform-status
 import './gork-connection.css';
 
 export function GorkConnection({active,open}:{active:boolean;open:()=>void}){
- const [value,setValue]=useState<GorkPlatform|null>(null),[failed,setFailed]=useState(false);
+ const [value,setValue]=useState<GorkPlatform|null>(null),[failed,setFailed]=useState(0);
  useEffect(()=>{
   if(!active)return;
   let live=true,timer:ReturnType<typeof setTimeout>|undefined,controller:AbortController|undefined;
@@ -16,11 +16,11 @@ export function GorkConnection({active,open}:{active:boolean;open:()=>void}){
    const timeout=setTimeout(()=>current.abort(),5000);
    try{
     const result=await api<GorkPlatform>('/api/astra/gork/notifications/platform',{signal:current.signal});
-    if(live&&controller===current){setValue(result);setFailed(false);}
-   }catch{if(live&&controller===current&&!document.hidden)setFailed(true);}
+    if(live&&controller===current){setValue(result);setFailed(0);}
+   }catch{if(live&&controller===current&&!document.hidden)setFailed(count=>count+1);}
    finally{clearTimeout(timeout);if(live&&controller===current&&!document.hidden)timer=setTimeout(read,10000);}
   }
-  function visibility(){clearTimeout(timer);controller?.abort();controller=undefined;if(document.hidden){setValue(null);setFailed(false);}else void read();}
+  function visibility(){clearTimeout(timer);controller?.abort();controller=undefined;if(document.hidden){setValue(null);setFailed(0);}else void read();}
   void read();document.addEventListener('visibilitychange',visibility);window.addEventListener('online',visibility);window.addEventListener('focus',visibility);
   return()=>{live=false;clearTimeout(timer);controller?.abort();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('online',visibility);window.removeEventListener('focus',visibility);};
  },[active]);

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 from fastapi import APIRouter, Body, HTTPException
@@ -164,9 +165,74 @@ EXACT={'/api/input/field-preferences','/api/ui-preferences','/api/preview-column
 
 def accepts(path):return path in EXACT or path.startswith(PREFIXES)
 
+class _ClosingConnection(sqlite3.Connection):
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
+
+def _make_closing_connect(*, timeout=15, mkdir=False, pragmas=(), ensure_schema=False):
+    def _connect(self):
+        if mkdir:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        kwargs = {'factory': _ClosingConnection}
+        if timeout is not None:
+            kwargs['timeout'] = timeout
+        connection = sqlite3.connect(self.db_path, **kwargs)
+        try:
+            connection.row_factory = sqlite3.Row
+            for pragma in pragmas:
+                connection.execute(pragma)
+            if ensure_schema:
+                self._ensure_schema(connection)
+        except Exception:
+            connection.close()
+            raise
+        return connection
+    return _connect
+
+
+def _install_closing_sqlite_connections():
+    """Ensure frozen engine SQLite stores close connections on context exit.
+
+    `with sqlite3.connect(...)` only commits/rolls back without closing; under
+    Python 3.14 incremental GC the internal statement-cache cycle keeps handles
+    and SQLite page caches alive across idle polling loops.
+    """
+    from app import (
+        business_tasks,
+        external_task_dispatch,
+        feishu_app_bot,
+        knowledge_memory,
+        llm_usage,
+        project_ledger,
+        project_spatial,
+        trusted_experience,
+    )
+    feishu_app_bot.TaskStore._connect = _make_closing_connect(timeout=15)
+    external_task_dispatch.ExternalDispatchStore._connect = _make_closing_connect(timeout=15)
+    business_tasks.BusinessTaskStore._connect = _make_closing_connect(
+        timeout=15, pragmas=('PRAGMA foreign_keys=ON', 'PRAGMA journal_mode=WAL'))
+    knowledge_memory.KnowledgeMemoryStore._connect = _make_closing_connect(
+        timeout=None, mkdir=True,
+        pragmas=('PRAGMA foreign_keys=ON', 'PRAGMA journal_mode=WAL'), ensure_schema=True)
+    llm_usage.LlmUsageLedger._connect = _make_closing_connect(
+        timeout=15, pragmas=('PRAGMA busy_timeout=15000',))
+    project_ledger.ProjectLedger._connect = _make_closing_connect(
+        timeout=15, pragmas=('PRAGMA foreign_keys=ON',))
+    project_spatial.ProjectSpatialStore._connect = _make_closing_connect(
+        timeout=15, pragmas=('PRAGMA foreign_keys=ON', 'PRAGMA busy_timeout=15000'))
+    trusted_experience.TrustedExperienceStore._connect = _make_closing_connect(
+        timeout=15, mkdir=True,
+        pragmas=('PRAGMA foreign_keys=ON', 'PRAGMA journal_mode=WAL'), ensure_schema=True)
+
+
 def install(engine,paths):
     global _engine
     _engine=engine
+    _install_closing_sqlite_connections()
     import gork_amount
     gork_amount.install(engine)
     # Fork only mutable pool / preferences. Formal KB, rules, manifests and templates stay frozen.

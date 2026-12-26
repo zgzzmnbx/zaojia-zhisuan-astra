@@ -123,7 +123,7 @@ daisyUI 的类名负责视觉，**不自动完成所有键盘、异步和焦点�
 
 必须使用 `--dws-font-size-*`，业务文字禁止小于 12px。新组件不新增 11、15、18、22px 等游离字号。历史少数 18px 统计值在该组件下次改动时归并，不声称本次文档已修改它们。
 
-字体栈：`'Zaojia PingFang SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif`。表单控件继承字体。数字开启 `font-variant-numeric: tabular-nums`；金额靠右、单位靠近数值、百分比保留合理精度。其他项目只有具备字体授权时才能复制本地字体文件，否则使用系统回退字体。
+字体栈：`'Zaojia PingFang SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif`。表单控件继承字体。数字开启 `font-variant-numeric: tabular-nums`；金额靠右、单位靠近数值、百分比保留合理精度。。
 
 ## 7. 颜色与主题契约
 

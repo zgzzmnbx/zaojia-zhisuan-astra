@@ -10,7 +10,7 @@ import demo_cues
 @pytest.fixture
 def client(tmp_path,monkeypatch):
     monkeypatch.setattr(demo_cues,'DOCUMENT',tmp_path/'config'/'astra-demo-cues.md')
-    monkeypatch.setattr(demo_cues,'PREFERRED_DIR',tmp_path/'03-【提词器】')
+    monkeypatch.setattr(demo_cues,'PREFERRED_DIR',tmp_path/'03-【提词器】'/'【当前提词器】')
     app=FastAPI();app.include_router(demo_cues.router)
     return TestClient(app)
 
@@ -110,7 +110,7 @@ def test_missing_manuscript_preserves_most_recent_saved_version(client):
 
 def test_reads_the_latest_markdown_and_edits_that_file(client):
     folder = demo_cues.PREFERRED_DIR
-    folder.mkdir()
+    folder.mkdir(parents=True)
     older = folder / '旧稿.md'
     newest = folder / '正式稿.MD'
     older.write_text('## intro · 开场\n旧稿。\n', 'utf-8')
@@ -140,7 +140,7 @@ def test_reads_the_latest_markdown_and_edits_that_file(client):
 
 def test_switching_files_with_identical_contents_rejects_an_old_editor_revision(client):
     folder = demo_cues.PREFERRED_DIR
-    folder.mkdir()
+    folder.mkdir(parents=True)
     first, second = folder / '一.md', folder / '二.md'
     content = '## intro · 开场\n相同内容。\n'
     first.write_text(content, 'utf-8')
@@ -157,7 +157,7 @@ def test_switching_files_with_identical_contents_rejects_an_old_editor_revision(
 
 def test_unreadable_preferred_manuscript_uses_fallback_and_recovers(client):
     folder = demo_cues.PREFERRED_DIR
-    folder.mkdir()
+    folder.mkdir(parents=True)
     primary = folder / '演讲稿.md'
     primary.write_text('invalid', 'utf-8')
     backup = demo_cues.DOCUMENT
@@ -177,3 +177,32 @@ def test_unreadable_preferred_manuscript_uses_fallback_and_recovers(client):
     assert client.put('/api/astra/demo-cues', json={
         'revision':cached['revision'], 'id':'intro', 'text':'不得覆盖。',
     }).status_code == 503
+
+
+def test_default_preferred_dir_targets_current_prompter_folder():
+    assert demo_cues.PREFERRED_DIR == demo_cues.PROJECT_ROOT / '06-汇报-演示-录屏-截图' / '03-【提词器】' / '【当前提词器】'
+
+
+def test_parent_prompter_dir_files_are_ignored(client):
+    parent = demo_cues.PREFERRED_DIR.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    demo_cues.PREFERRED_DIR.mkdir(parents=True, exist_ok=True)
+    parent_file = parent / '父目录新版.md'
+    current_file = demo_cues.PREFERRED_DIR / '当前正式稿.md'
+    parent_file.write_text('## intro · 开场\n父目录稿。\n', 'utf-8')
+    current_file.write_text('## intro · 开场\n当前目录稿。\n', 'utf-8')
+    os.utime(current_file, (1_700_000_000, 1_700_000_000))
+    os.utime(parent_file, (1_700_000_010, 1_700_000_010))
+
+    data = client.get('/api/astra/demo-cues').json()
+    assert data['path'] == str(current_file)
+    assert data['entries'][0]['text'] == '当前目录稿。'
+
+    current_file.unlink()
+    demo_cues.last_valid_path().unlink(missing_ok=True)
+    demo_cues.DOCUMENT.parent.mkdir(parents=True, exist_ok=True)
+    demo_cues.DOCUMENT.write_text('## intro · 开场\n备用稿。\n', 'utf-8')
+
+    fallback = client.get('/api/astra/demo-cues').json()
+    assert fallback['path'] == str(demo_cues.DOCUMENT)
+    assert fallback['entries'][0]['text'] == '备用稿。'

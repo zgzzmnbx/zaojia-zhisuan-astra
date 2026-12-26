@@ -48,7 +48,7 @@ def test_protocol_11_does_not_bypass_source_authorization(fixture,reason):
     if reason=='speech':remote.policy['speech_targets']=[];obj.settings.sound=True
     if reason=='priority':remote.policy['max_priority']=0
     obj.step()
-    assert obj.platform['state']=='error' and obj.client is None and not remote.sent
+    assert obj.platform['state']==('paused' if reason in {'paused','disabled'} else 'error') and obj.client is None and not remote.sent
 
 
 def test_timeout_recovery_and_console_upgrade_reloads_credentials_on_ten_second_probe(fixture,monkeypatch):
@@ -59,11 +59,11 @@ def test_timeout_recovery_and_console_upgrade_reloads_credentials_on_ten_second_
     def timeout():raise httpx.ReadTimeout('private endpoint')
     monkeypatch.setattr(bridge,'read_console_health',timeout)
     clock[0]+=10;obj.step()
-    assert obj.platform['state']=='error' and obj.client is None
-    assert '超时' in obj.platform['message'] and 'private' not in obj.platform['message']
+    assert obj.platform['state']=='checking' and obj.client is None
+    assert '响应较慢' in obj.platform['message'] and 'private' not in obj.platform['message']
     remote.capabilities=lambda:capabilities()
     monkeypatch.setattr(bridge,'read_console_health',lambda:{'app':'stopwatch-voice-companion','external_protocol':'1.1','instance':'new-console','robot':{'connected':False}})
-    clock[0]+=9;obj.step();assert obj.platform['state']=='error'
+    clock[0]+=9;obj.step();assert obj.platform['state']=='checking'
     clock[0]+=1;obj.step()
     assert obj.platform['state']=='connected' and obj.platform['instance']=='new-console'
     assert not obj.platform['robot_connected'] and len(created)==2 and not remote.sent
@@ -139,7 +139,8 @@ def test_connection_faults_are_red_and_do_not_change_permissions(fixture,monkeyp
     if reason=='paused':remote.paused=True
     if reason=='disabled':remote.enabled=False
     obj.step()
-    assert obj.platform['state']=='error' and 'private' not in str(obj.platform)
+    expected = 'paused' if reason in {'paused','disabled'} else 'checking' if reason=='timeout' else 'error'
+    assert obj.platform['state']==expected and 'private' not in str(obj.platform)
     assert not remote.sent and bridge.config.CONFIG.read_bytes()==before
     if reason=='paused':assert remote.paused
     if reason=='disabled':assert not remote.enabled
